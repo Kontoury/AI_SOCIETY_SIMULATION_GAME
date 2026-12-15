@@ -5,6 +5,7 @@ from src.config.roles import ROLES
 from src.config.ideologies import IDEOLOGIES
 from src.simulation.state import create_initial_state
 from src.simulation.engine import simulate
+from src.persistence.database import GameDatabase
 from src.narrative.reports import generate_history_reports, generate_final_report
 from src.ui.theme import UI_PROFILES, get_nearest_profile, set_profile, get_profile
 from src.ui.assets import discover_backgrounds, load_background_surface, shuffle_portraits
@@ -62,6 +63,15 @@ class App:
         self.clock = pygame.time.Clock()
         self.running = True
 
+        # SQLite is local to this project. If persistence cannot be initialised,
+        # the simulation remains playable and the reason is printed for debugging.
+        self.database = None
+        self.experiment_id = None
+        try:
+            self.database = GameDatabase()
+        except Exception as exc:
+            print(f"WARNING: SQLite persistence is unavailable: {exc}")
+
         self.bg_map_paths = discover_backgrounds()
         self.bg_surfs = {}
         for year, path in self.bg_map_paths.items():
@@ -94,6 +104,7 @@ class App:
         self.setup_screen = SetupScreen((self.W, self.H), self.bg_surfs[0], self.portraits, self.choices)
         self.observation_screen = None
         self.final_screen = None
+        self.experiment_id = None
         self.era_transition_timer = 0
 
     def _start_setup(self):
@@ -110,10 +121,37 @@ class App:
         self.history = simulate(initial, self.choices)
         self.reports = generate_history_reports(self.history)
         self.final = generate_final_report(self.history)
+
+        # A playthrough is created once the minister/ideology configuration has
+        # been finalised. Year 10 is unlocked immediately, so save it now.
+        self.experiment_id = None
+        if self.database is not None:
+            try:
+                self.experiment_id = self.database.create_experiment(self.choices, initial)
+                self._save_discovered_outcome(1)
+            except Exception as exc:
+                self.experiment_id = None
+                print(f"WARNING: Could not save this experiment to SQLite: {exc}")
+
         self.observation_screen = ObservationScreen((self.W, self.H), self.bg_surfs, self.history, self.portraits, self.reports)
         self.observation_screen.set_unlocked(1)
         self.observation_screen.set_current(1)
         self.state = STATE_OBSERVATION
+
+    def _save_discovered_outcome(self, state_index):
+        """Persist a milestone only when the player first unlocks it."""
+        if self.database is None or self.experiment_id is None or self.history is None:
+            return
+        if state_index <= 0 or state_index >= len(self.history.all_states):
+            return
+        state = self.history.all_states[state_index]
+        report = self.reports[state_index - 1]
+        try:
+            self.database.record_discovered_outcome(self.experiment_id, state, report)
+            if state.year == 100:
+                self.database.complete_experiment(self.experiment_id, self.final)
+        except Exception as exc:
+            print(f"WARNING: Could not save Year {state.year} outcome to SQLite: {exc}")
 
     def _trigger_era_transition(self, to_year):
         self.era_transition_year = to_year
@@ -173,6 +211,8 @@ class App:
                 elif self.state == STATE_OBSERVATION:
                     res = self.observation_screen.handle_event(event, mouse_logical)
                     if res == "ADVANCED":
+                        # max_unlocked is the newly revealed milestone index.
+                        self._save_discovered_outcome(self.observation_screen.max_unlocked)
                         cur_year = self.observation_screen.current_state().year
                         self._trigger_era_transition(cur_year)
                         continue
