@@ -5,8 +5,8 @@ For a school computer, host/user/database can normally remain as shown.
 """
 
 MYSQL_HOST = "localhost"
-MYSQL_USER = "root"
-MYSQL_PASSWORD = ""  # Enter your MySQL root password between the quotes, if you set one.
+MYSQL_USER = "society_game"
+MYSQL_PASSWORD = "passsword"
 MYSQL_DATABASE = "society_simulation"
 MYSQL_PORT = 3306
 
